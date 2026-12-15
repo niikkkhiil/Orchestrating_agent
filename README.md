@@ -34,14 +34,13 @@ When a container or pod crashes, someone has to read the logs, work out *why* (o
 
 ```mermaid
 flowchart TD
-    A[Health check<br/>plain Python, 0 tokens] -->|all healthy| S[Sleep, then repeat]
-    A -->|failure found| B[Monitor agent<br/>finds failed containers / pods]
-    B --> C[Analyzer agent<br/>FAISS memory, logs, K8s events]
-    C --> D[Executor agent<br/>applies the fix]
-    D --> E[Slack alert if critical]
-    D --> F[Langfuse trace]
-    C -.->|saves incident| M[(FAISS memory)]
-    M -.->|recalls similar incidents| C
+    A["Health check (plain Python, 0 tokens)"] -->|all healthy| S["Sleep, then repeat"]
+    A -->|failure found| B["Monitor agent: finds failed containers and pods"]
+    B --> C["Analyzer agent: FAISS memory, logs, K8s events"]
+    C --> D["Executor agent: applies the fix"]
+    D --> E["Slack alert if critical"]
+    D --> F["Langfuse trace"]
+    C <-->|save and recall incidents| M["FAISS memory"]
 ```
 
 ---
