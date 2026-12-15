@@ -1,14 +1,32 @@
+import os
 from crewai import Task
 
 
 def get_monitor_task(agent):
+    runtime_mode = os.getenv("RUNTIME_MODE", "both").lower()
+    k8s_namespace = os.getenv("K8S_NAMESPACE", "default")
+
+    if runtime_mode == "docker":
+        scan_instruction = "Use `detect_failed_containers` to scan all Docker containers."
+    elif runtime_mode == "k8s":
+        scan_instruction = f"Use `detect_failed_pods` with namespace '{k8s_namespace}' to scan all Kubernetes pods."
+    else:
+        scan_instruction = (
+            f"1. Use `detect_failed_containers` to scan all Docker containers.\n"
+            f"2. Use `detect_failed_pods` with namespace '{k8s_namespace}' to scan all Kubernetes pods."
+        )
+
     return Task(
-        description="""
-        Use DetectFailedContainers tool to scan all Docker containers.
-        Return the exact name, status and ID of any failed containers.
-        If all healthy, say so clearly.
+        description=f"""
+        {scan_instruction}
+        For every failed container or pod, clearly report its Runtime (DOCKER or K8S), exact Name, Namespace (for K8S, or N/A for DOCKER), and Status.
+        If all containers and pods are healthy, reply exactly: All workloads are healthy.
         """,
-        expected_output="List of failed containers with Name, Status, ID. Or: All containers healthy.",
+        expected_output="""All workloads are healthy. OR a list of failed workloads:
+Runtime: <DOCKER or K8S>
+Name: <container_or_pod_name>
+Namespace: <namespace or N/A>
+Status: <status>""",
         agent=agent
     )
 
@@ -16,17 +34,24 @@ def get_monitor_task(agent):
 def get_analyzer_task(agent, context):
     return Task(
         description="""
-        From the monitor output, get the failed container name.
-        If all containers are healthy, report that and stop — do not call any tools.
-        Otherwise, call search_incidents with the container name.
-        If NO MEMORY HIT, call analyze_error_type with the container name, then call save_incident with 'container_name|||error_type|||action'.
-        Report the container name, error type, and action.
+        Read the monitor output carefully.
+        If all workloads are healthy, report 'All workloads are healthy.' and stop — do NOT call any tools.
+
+        Otherwise, for EACH failed workload:
+        1. Call `search_incidents` with the exact workload Name to check FAISS memory first.
+        2. If NO MEMORY HIT:
+           - If Runtime is DOCKER: call `analyze_error_type` with the exact container Name.
+           - If Runtime is K8S: call `analyze_k8s_pod` with format 'pod_name|||namespace'.
+           - Then call `save_incident` with format 'name|||actual_error_type|||actual_action' (replace with real detected values, never literal placeholders).
+        3. Report the Runtime, Name, Namespace, Error Type, Source (MEMORY or ANALYSIS), and Action for each failed workload.
         """,
-        expected_output="""All containers healthy. OR:
-Container: <name>
-Error Type: <type>
-Source: MEMORY or ANALYSIS
-Action: <action>""",
+        expected_output="""All workloads are healthy. OR for each failed workload:
+Runtime: <DOCKER or K8S>
+Name: <container_or_pod_name>
+Namespace: <namespace or N/A>
+Error Type: <actual_error_type>
+Source: <MEMORY or ANALYSIS>
+Action: <recommended_action>""",
         agent=agent,
         context=context
     )
@@ -35,13 +60,18 @@ Action: <action>""",
 def get_executor_task(agent, context):
     return Task(
         description="""
-        From the analyzer output, if all containers are healthy, report that and stop — do not call any tools.
-        Otherwise get container name and error type, call smart_fix with format: container_name|||error_type.
-        If error type contains CRASH or UNKNOWN also call slack_alert.
-        Report result.
+        Read the analyzer output carefully.
+        If all workloads are healthy, report 'All workloads are healthy.' and stop — do NOT call any tools.
+
+        Otherwise, for EACH failed workload:
+        1. If Runtime is DOCKER: call `smart_fix` with format 'container_name|||error_type'.
+        2. If Runtime is K8S: call `smart_fix_k8s` with format 'pod_name|||error_type|||namespace'.
+        3. If Error Type contains CRASH, CONFIG_ERROR, UNSCHEDULABLE, or UNKNOWN, ALSO call `slack_alert` with a clear summary including Runtime, Name, Error Type, and Action taken.
+        Report the final result for each workload.
         """,
-        expected_output="""All containers healthy. OR:
-Container: <name>
+        expected_output="""All workloads are healthy. OR for each failed workload:
+Runtime: <DOCKER or K8S>
+Name: <container_or_pod_name>
 Action taken: <action>
 Result: <success/failed>
 Alert sent: <yes/no>
